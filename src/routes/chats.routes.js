@@ -91,6 +91,43 @@ router.get('/:chatId/messages', protect, async (req, res) => {
   }
 });
 
+// @route   PUT /api/chats/:chatId/read
+// Mark a chat as read for the current user
+router.put('/:chatId/read', protect, async (req, res) => {
+  try {
+    const chat = await Chat.findOne({
+      _id: req.params.chatId,
+      participants: req.user._id
+    });
+
+    if (!chat) {
+      return res.status(404).json({ success: false, message: 'Chat not found' });
+    }
+
+    if (!chat.unreadCounts) {
+      chat.unreadCounts = new Map();
+    }
+    const userIdStr = req.user._id.toString();
+    chat.unreadCounts.set(userIdStr, 0);
+    chat.markModified('unreadCounts');
+    await chat.save();
+
+    const unreadCounts = Object.fromEntries(chat.unreadCounts.entries());
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`user:${userIdStr}`).emit('chat:read', {
+        chatId: chat._id,
+        userId: userIdStr,
+        unreadCounts
+      });
+    }
+
+    res.json({ success: true, chatId: chat._id, unreadCounts });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // @route   POST /api/chats/:chatId/messages
 // Send direct chat message
 router.post('/:chatId/messages', protect, async (req, res) => {
@@ -116,17 +153,32 @@ router.post('/:chatId/messages', protect, async (req, res) => {
       attachments: attachments || []
     });
 
-    // Update chat last message
+    // Update chat last message and increment unread counts for other participants
     chat.lastMessage = {
       text: text.trim(),
       sender: req.user._id,
       timestamp: new Date()
     };
+    if (!chat.unreadCounts) {
+      chat.unreadCounts = new Map();
+    }
+    const senderIdStr = req.user._id.toString();
+    chat.participants.forEach(pId => {
+      const pidStr = pId.toString();
+      if (pidStr !== senderIdStr) {
+        chat.unreadCounts.set(pidStr, (chat.unreadCounts.get(pidStr) || 0) + 1);
+      }
+    });
+    chat.markModified('unreadCounts');
     await chat.save();
 
     const populated = await Message.findById(message._id)
       .populate('sender', 'name email title department avatar color')
       .populate('reactions.users', 'name');
+
+    const unreadCountsObj = chat.unreadCounts instanceof Map
+      ? Object.fromEntries(chat.unreadCounts.entries())
+      : (chat.unreadCounts || {});
 
     const io = req.app.get('io');
     if (io) {
@@ -139,7 +191,9 @@ router.post('/:chatId/messages', protect, async (req, res) => {
       chat.participants.forEach(pId => {
         io.to(`user:${pId}`).emit('chat:updated', {
           chatId: chat._id,
-          lastMessage: chat.lastMessage
+          lastMessage: chat.lastMessage,
+          unreadCounts: unreadCountsObj,
+          message: populated
         });
       });
     }

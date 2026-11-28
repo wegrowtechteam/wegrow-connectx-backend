@@ -101,4 +101,37 @@ router.get('/:channelId/messages', protect, async (req, res) => {
   }
 });
 
+// @route   PUT /api/channels/:channelId/read
+// Mark a channel as read for the current user
+router.put('/:channelId/read', protect, async (req, res) => {
+  try {
+    const channel = await Channel.findOne({ id: req.params.channelId });
+    if (!channel) {
+      return res.status(404).json({ success: false, message: 'Channel not found' });
+    }
+
+    if (!channel.unreadCounts) {
+      channel.unreadCounts = new Map();
+    }
+    const userIdStr = req.user._id.toString();
+    channel.unreadCounts.set(userIdStr, 0);
+    channel.markModified('unreadCounts');
+    await channel.save();
+
+    const unreadCounts = Object.fromEntries(channel.unreadCounts.entries());
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`user:${userIdStr}`).emit('channel:read', {
+        channelId: channel.id,
+        userId: userIdStr,
+        unreadCounts
+      });
+    }
+
+    res.json({ success: true, channelId: channel.id, unreadCounts });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 export default router;

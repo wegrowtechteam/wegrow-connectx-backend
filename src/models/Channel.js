@@ -34,6 +34,11 @@ const channelSchema = new mongoose.Schema({
   createdBy: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User'
+  },
+  unreadCounts: {
+    type: Map,
+    of: Number,
+    default: {}
   }
 }, {
   timestamps: true
