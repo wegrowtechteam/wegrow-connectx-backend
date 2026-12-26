@@ -53,6 +53,14 @@ const messageSchema = new mongoose.Schema({
   lastReplyAt: {
     type: Date,
     default: null
+  },
+  edited: {
+    type: Boolean,
+    default: false
+  },
+  editedAt: {
+    type: Date,
+    default: null
   }
 }, {
   timestamps: true

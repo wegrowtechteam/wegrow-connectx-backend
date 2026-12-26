@@ -28,15 +28,16 @@ router.get('/', protect, async (req, res) => {
 // Create or get direct chat with participant(s)
 router.post('/', protect, async (req, res) => {
   try {
-    const { participantIds, name, type } = req.body;
+    const { participantIds, participants, name, type } = req.body;
+    const rawIds = participantIds?.length ? participantIds : participants;
 
-    if (!participantIds || !participantIds.length) {
+    if (!rawIds || !rawIds.length) {
       return res.status(400).json({ success: false, message: 'participantIds is required' });
     }
 
     const allParticipants = Array.from(new Set([
       req.user._id.toString(),
-      ...participantIds.map(id => id.toString())
+      ...rawIds.map(id => (id?._id || id).toString())
     ]));
 
     // If direct chat between 2 users, check if one already exists
@@ -62,6 +63,27 @@ router.post('/', protect, async (req, res) => {
       .populate('participants', 'name email title department avatar color status statusMessage lastActive');
 
     res.status(201).json({ success: true, chat: populated });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// @route   GET /api/chats/:chatId
+// Get single chat metadata by ID
+router.get('/:chatId', protect, async (req, res) => {
+  try {
+    const chat = await Chat.findOne({
+      _id: req.params.chatId,
+      participants: req.user._id
+    })
+      .populate('participants', 'name email title department avatar color status statusMessage lastActive')
+      .populate('lastMessage.sender', 'name');
+
+    if (!chat) {
+      return res.status(404).json({ success: false, message: 'Chat not found' });
+    }
+
+    res.json({ success: true, chat });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

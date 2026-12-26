@@ -1,5 +1,6 @@
 import express from 'express';
 import { Message } from '../models/Message.js';
+import { Chat } from '../models/Chat.js';
 import { Activity } from '../models/Activity.js';
 import { Channel } from '../models/Channel.js';
 import { User } from '../models/User.js';
@@ -42,14 +43,20 @@ router.post('/', protect, async (req, res) => {
 
         // Notify parent message sender if different from reply sender
         if (parent.sender.toString() !== req.user._id.toString()) {
-          await Activity.create({
+          const replyActivity = await Activity.create({
             userId: parent.sender,
             actor: req.user._id,
             type: 'reply',
             title: `${req.user.name} replied to your post`,
             body: text.substring(0, 100),
-            link: { app: 'teams', targetId: channelId, subId: parentMessageId.toString() }
+            link: { app: 'teams', targetId: channelId || parent.channelId, subId: parentMessageId.toString() }
           });
+          const ioRef = req.app.get('io');
+          if (ioRef) {
+            const populatedAct = await Activity.findById(replyActivity._id)
+              .populate('actor', 'name email title department avatar color');
+            ioRef.to(`user:${parent.sender}`).emit('activity:new', populatedAct || replyActivity);
+          }
         }
       }
     }
@@ -127,6 +134,76 @@ router.post('/', protect, async (req, res) => {
   }
 });
 
+// @route   PUT /api/messages/:id
+// Edit own message text (and optional subject for channel posts)
+router.put('/:id', protect, async (req, res) => {
+  try {
+    const { text, subject } = req.body;
+    if (!text || !text.trim()) {
+      return res.status(400).json({ success: false, message: 'Message text is required' });
+    }
+
+    const message = await Message.findById(req.params.id);
+    if (!message) {
+      return res.status(404).json({ success: false, message: 'Message not found' });
+    }
+
+    if (message.sender.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
+      return res.status(403).json({ success: false, message: 'Not authorized to edit this message' });
+    }
+
+    message.text = text.trim();
+    if (subject !== undefined) {
+      message.subject = String(subject).trim();
+    }
+    message.edited = true;
+    message.editedAt = new Date();
+    await message.save();
+
+    const populated = await Message.findById(message._id)
+      .populate('sender', 'name email title department avatar color role')
+      .populate('reactions.users', 'name');
+
+    const io = req.app.get('io');
+    if (io) {
+      if (message.channelId) {
+        io.to(`channel:${message.channelId}`).emit('message:updated', populated);
+      }
+      if (message.chatId) {
+        io.to(`chat:${message.chatId}`).emit('chat:message:updated', { chatId: message.chatId, message: populated });
+
+        // Update chat lastMessage if this was the latest message
+        const latest = await Message.findOne({ chatId: message.chatId }).sort({ createdAt: -1 });
+        if (latest && latest._id.toString() === message._id.toString()) {
+          const chat = await Chat.findById(message.chatId);
+          if (chat) {
+            chat.lastMessage = {
+              text: message.text,
+              sender: message.sender,
+              timestamp: message.createdAt
+            };
+            await chat.save();
+            const unreadCountsObj = chat.unreadCounts instanceof Map
+              ? Object.fromEntries(chat.unreadCounts.entries())
+              : (chat.unreadCounts || {});
+            chat.participants.forEach(pId => {
+              io.to(`user:${pId}`).emit('chat:updated', {
+                chatId: chat._id,
+                lastMessage: chat.lastMessage,
+                unreadCounts: unreadCountsObj
+              });
+            });
+          }
+        }
+      }
+    }
+
+    res.json({ success: true, message: populated });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // @route   PUT /api/messages/:id/reaction
 // Toggle emoji reaction
 router.put('/:id/reaction', protect, async (req, res) => {
@@ -198,12 +275,55 @@ router.delete('/:id', protect, async (req, res) => {
     }
 
     const channelId = message.channelId;
+    const chatId = message.chatId;
+    const parentMessageId = message.parentMessageId;
+
     await Message.deleteMany({ parentMessageId: message._id });
     await message.deleteOne();
 
+    // Decrement parent replyCount if deleting a thread reply
+    if (parentMessageId) {
+      await Message.findByIdAndUpdate(parentMessageId, { $inc: { replyCount: -1 } });
+    }
+
     const io = req.app.get('io');
     if (io && channelId) {
-      io.to(`channel:${channelId}`).emit('message:deleted', { messageId: req.params.id });
+      io.to(`channel:${channelId}`).emit('message:deleted', {
+        messageId: req.params.id,
+        channelId,
+        parentMessageId: parentMessageId ? parentMessageId.toString() : null
+      });
+    }
+
+    if (chatId) {
+      const latest = await Message.findOne({ chatId }).sort({ createdAt: -1 });
+      const chat = await Chat.findById(chatId);
+      if (chat) {
+        chat.lastMessage = latest
+          ? { text: latest.text, sender: latest.sender, timestamp: latest.createdAt }
+          : { text: '', sender: null, timestamp: chat.updatedAt };
+        await chat.save();
+      }
+
+      if (io) {
+        io.to(`chat:${chatId}`).emit('chat:message:deleted', {
+          chatId,
+          messageId: req.params.id,
+          lastMessage: chat?.lastMessage || null
+        });
+        if (chat) {
+          const unreadCountsObj = chat.unreadCounts instanceof Map
+            ? Object.fromEntries(chat.unreadCounts.entries())
+            : (chat.unreadCounts || {});
+          chat.participants.forEach(pId => {
+            io.to(`user:${pId}`).emit('chat:updated', {
+              chatId: chat._id,
+              lastMessage: chat.lastMessage,
+              unreadCounts: unreadCountsObj
+            });
+          });
+        }
+      }
     }
 
     res.json({ success: true, message: 'Message deleted' });

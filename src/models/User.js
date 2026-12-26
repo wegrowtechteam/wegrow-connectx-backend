@@ -80,6 +80,10 @@ const userSchema = new mongoose.Schema({
   },
   status: {
     type: String,
+    default: 'offline'
+  },
+  preferredStatus: {
+    type: String,
     default: 'available'
   },
   statusMessage: {

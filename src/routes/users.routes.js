@@ -1,8 +1,38 @@
 import express from 'express';
 import { User } from '../models/User.js';
 import { protect } from '../middleware/auth.js';
+import { getConnectedUserIds, isUserSocketConnected } from '../socket/socketHandler.js';
 
 const router = express.Router();
+const VALID_STATUSES = new Set(['available', 'busy', 'dnd', 'brb', 'away', 'offline']);
+
+const enrichUserPresence = (userDoc) => {
+  const obj = typeof userDoc.toObject === 'function' ? userDoc.toObject() : { ...userDoc };
+  const uid = obj._id?.toString();
+  const connected = isUserSocketConnected(uid);
+  const effectiveStatus = connected ? (obj.status || 'available') : 'offline';
+  obj.status = effectiveStatus;
+  obj.isOnline = connected && effectiveStatus !== 'offline';
+  return obj;
+};
+
+// @route   GET /api/users/online
+router.get('/online', protect, async (req, res) => {
+  try {
+    const connectedIds = getConnectedUserIds();
+    if (connectedIds.length === 0) {
+      return res.json({ success: true, count: 0, onlineUserIds: [] });
+    }
+    const onlineUsers = await User.find({
+      _id: { $in: connectedIds },
+      status: { $ne: 'offline' }
+    }).select('_id');
+    const onlineUserIds = onlineUsers.map(u => u._id.toString());
+    res.json({ success: true, count: onlineUserIds.length, onlineUserIds });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
 
 // @route   GET /api/users
 router.get('/', protect, async (req, res) => {
@@ -35,7 +65,8 @@ router.get('/', protect, async (req, res) => {
     }
 
     const users = await User.find(filter).select('-password').sort({ name: 1 });
-    res.json({ success: true, users });
+    const enriched = users.map(enrichUserPresence);
+    res.json({ success: true, users: enriched });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -48,7 +79,7 @@ router.get('/:id', protect, async (req, res) => {
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
-    res.json({ success: true, user });
+    res.json({ success: true, user: enrichUserPresence(user) });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -77,13 +108,31 @@ router.put('/profile', protect, async (req, res) => {
 router.put('/status', protect, async (req, res) => {
   try {
     const { status, statusMessage } = req.body;
-    if (status) req.user.status = status;
+    if (status && VALID_STATUSES.has(status)) {
+      req.user.status = status;
+      req.user.preferredStatus = status;
+    }
     if (statusMessage !== undefined) req.user.statusMessage = statusMessage;
     req.user.lastActive = new Date();
 
     await req.user.save();
 
-    res.json({ success: true, user: req.user.toSafeObject() });
+    const safeUser = req.user.toSafeObject();
+    const uid = safeUser._id.toString();
+    const isOnline = isUserSocketConnected(uid) && safeUser.status !== 'offline';
+    safeUser.isOnline = isOnline;
+
+    const io = req.app.get('io');
+    if (io) {
+      io.emit('user:presence', {
+        userId: uid,
+        status: safeUser.status,
+        statusMessage: safeUser.statusMessage,
+        isOnline
+      });
+    }
+
+    res.json({ success: true, user: safeUser });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

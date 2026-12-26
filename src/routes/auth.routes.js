@@ -29,7 +29,14 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ success: false, message: 'Invalid email or password' });
     }
 
-    user.status = 'available';
+    // Respect persisted preferredStatus (e.g. Appear Offline / Busy / DND / Away)
+    const validStatuses = ['available', 'busy', 'dnd', 'brb', 'away', 'offline'];
+    if (user.preferredStatus && validStatuses.includes(user.preferredStatus)) {
+      user.status = user.preferredStatus;
+    } else {
+      user.status = 'available';
+      user.preferredStatus = 'available';
+    }
     user.lastActive = new Date();
     await user.save();
 
