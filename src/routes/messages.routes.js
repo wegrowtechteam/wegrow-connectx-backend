@@ -219,25 +219,32 @@ router.put('/:id/reaction', protect, async (req, res) => {
     }
 
     const userId = req.user._id;
-    let existingReaction = message.reactions.find(r => r.emoji === emoji);
+    const userIdStr = userId.toString();
+    const alreadyHadSameEmoji = Boolean(
+      message.reactions.find(
+        r => r.emoji === emoji && r.users.some(u => u.toString() === userIdStr)
+      )
+    );
 
-    if (existingReaction) {
-      const uIndex = existingReaction.users.findIndex(u => u.toString() === userId.toString());
-      if (uIndex > -1) {
-        // Remove reaction
-        existingReaction.users.splice(uIndex, 1);
-        if (existingReaction.users.length === 0) {
-          message.reactions = message.reactions.filter(r => r.emoji !== emoji);
-        }
+    // One reaction per user per message: remove user from ALL existing reactions first
+    message.reactions = message.reactions
+      .map(r => {
+        r.users = r.users.filter(u => u.toString() !== userIdStr);
+        return r;
+      })
+      .filter(r => r.users.length > 0);
+
+    // If user clicked a new emoji (not toggling off the same one), save only this latest emoji
+    if (!alreadyHadSameEmoji) {
+      const targetReaction = message.reactions.find(r => r.emoji === emoji);
+      if (targetReaction) {
+        targetReaction.users.push(userId);
       } else {
-        // Add reaction
-        existingReaction.users.push(userId);
+        message.reactions.push({
+          emoji,
+          users: [userId]
+        });
       }
-    } else {
-      message.reactions.push({
-        emoji,
-        users: [userId]
-      });
     }
 
     await message.save();

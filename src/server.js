@@ -87,13 +87,6 @@ import { User } from './models/User.js';
 
 const initConnectX = async () => {
   try {
-    // Reset stale online presence left behind by previous server shutdowns/restarts (preserve preferredStatus)
-    await User.updateMany(
-      { status: { $ne: 'offline' } },
-      { $set: { status: 'offline' } }
-    );
-    console.log('[ConnectX] Reset stale presence statuses to offline on startup');
-
     const brandCount = await Brand.countDocuments();
     if (brandCount === 0) {
       await Brand.insertMany([

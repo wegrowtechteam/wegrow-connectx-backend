@@ -8,24 +8,17 @@ const VALID_STATUSES = new Set(['available', 'busy', 'dnd', 'brb', 'away', 'offl
 
 const enrichUserPresence = (userDoc) => {
   const obj = typeof userDoc.toObject === 'function' ? userDoc.toObject() : { ...userDoc };
-  const uid = obj._id?.toString();
-  const connected = isUserSocketConnected(uid);
-  const effectiveStatus = connected ? (obj.status || 'available') : 'offline';
-  obj.status = effectiveStatus;
-  obj.isOnline = connected && effectiveStatus !== 'offline';
+  const manualStatus = VALID_STATUSES.has(obj.status) ? obj.status : 'offline';
+  obj.status = manualStatus;
+  obj.isOnline = manualStatus !== 'offline';
   return obj;
 };
 
 // @route   GET /api/users/online
 router.get('/online', protect, async (req, res) => {
   try {
-    const connectedIds = getConnectedUserIds();
-    if (connectedIds.length === 0) {
-      return res.json({ success: true, count: 0, onlineUserIds: [] });
-    }
     const onlineUsers = await User.find({
-      _id: { $in: connectedIds },
-      status: { $ne: 'offline' }
+      status: { $in: ['available', 'busy', 'dnd', 'brb', 'away'] }
     }).select('_id');
     const onlineUserIds = onlineUsers.map(u => u._id.toString());
     res.json({ success: true, count: onlineUserIds.length, onlineUserIds });
@@ -119,7 +112,7 @@ router.put('/status', protect, async (req, res) => {
 
     const safeUser = req.user.toSafeObject();
     const uid = safeUser._id.toString();
-    const isOnline = isUserSocketConnected(uid) && safeUser.status !== 'offline';
+    const isOnline = safeUser.status !== 'offline';
     safeUser.isOnline = isOnline;
 
     const io = req.app.get('io');

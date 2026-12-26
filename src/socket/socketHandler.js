@@ -29,24 +29,19 @@ export const setupSocket = (io) => {
       }
       userSockets.get(uid).add(socket.id);
 
-      // Update user presence in DB while respecting persisted manual/preferred status (e.g. Appear Offline)
+      // Keep user's manual status as-is in DB (never auto-switch offline <-> online)
       try {
-        const existingUser = await User.findById(uid).select('status preferredStatus statusMessage');
-        const savedPreferred = existingUser?.preferredStatus;
-        let nextStatus = 'available';
+        const existingUser = await User.findById(uid).select('status statusMessage');
+        const currentStatus = existingUser?.status && VALID_STATUSES.has(existingUser.status)
+          ? existingUser.status
+          : 'offline';
 
-        if (savedPreferred && VALID_STATUSES.has(savedPreferred)) {
-          nextStatus = savedPreferred;
-        } else if (existingUser?.status && VALID_STATUSES.has(existingUser.status) && existingUser.status !== 'offline') {
-          nextStatus = existingUser.status;
-        }
-
-        await User.findByIdAndUpdate(uid, { status: nextStatus, lastActive: new Date() });
+        await User.findByIdAndUpdate(uid, { lastActive: new Date() });
         io.emit('user:presence', {
           userId: uid,
-          status: nextStatus,
+          status: currentStatus,
           statusMessage: existingUser?.statusMessage || '',
-          isOnline: nextStatus !== 'offline'
+          isOnline: currentStatus !== 'offline'
         });
       } catch (err) {
         console.error('Socket presence update error:', err.message);
@@ -93,15 +88,15 @@ export const setupSocket = (io) => {
       socket.to(room).emit('typing:stop', { contextType, contextId, user });
     });
 
-    // Custom status update (persists preferredStatus so Appear Offline survives restarts)
+    // Custom status update (100% manual — persists until user changes it again)
     socket.on('status:change', async ({ userId, status, statusMessage }) => {
       if (!userId) return;
       const uid = userId.toString();
-      const nextStatus = VALID_STATUSES.has(status) ? status : 'available';
+      if (!VALID_STATUSES.has(status)) return;
       try {
         const update = {
-          status: nextStatus,
-          preferredStatus: nextStatus,
+          status,
+          preferredStatus: status,
           lastActive: new Date()
         };
         if (statusMessage !== undefined) {
@@ -110,9 +105,9 @@ export const setupSocket = (io) => {
         await User.findByIdAndUpdate(uid, update);
         io.emit('user:presence', {
           userId: uid,
-          status: nextStatus,
+          status,
           statusMessage,
-          isOnline: isUserSocketConnected(uid) && nextStatus !== 'offline'
+          isOnline: status !== 'offline'
         });
       } catch (err) {
         console.error('Status change socket error:', err.message);
@@ -187,7 +182,7 @@ export const setupSocket = (io) => {
       });
     });
 
-    // Disconnect
+    // Disconnect — do NOT auto-change user's manual status
     socket.on('disconnect', async () => {
       if (currentUserId && userSockets.has(currentUserId)) {
         const sockets = userSockets.get(currentUserId);
@@ -196,11 +191,9 @@ export const setupSocket = (io) => {
         if (sockets.size === 0) {
           userSockets.delete(currentUserId);
           try {
-            // Only update live `status` to offline; preserve `preferredStatus` for next login/open
-            await User.findByIdAndUpdate(currentUserId, { status: 'offline', lastActive: new Date() });
-            io.emit('user:presence', { userId: currentUserId, status: 'offline', isOnline: false });
+            await User.findByIdAndUpdate(currentUserId, { lastActive: new Date() });
           } catch (err) {
-            console.error('Socket disconnect presence error:', err.message);
+            console.error('Socket disconnect lastActive error:', err.message);
           }
         }
       }
