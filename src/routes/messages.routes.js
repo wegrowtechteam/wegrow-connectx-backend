@@ -313,16 +313,18 @@ router.delete('/:id', protect, async (req, res) => {
       }
 
       if (io) {
-        io.to(`chat:${chatId}`).emit('chat:message:deleted', {
+        const deletePayload = {
           chatId,
           messageId: req.params.id,
           lastMessage: chat?.lastMessage || null
-        });
+        };
+        io.to(`chat:${chatId}`).emit('chat:message:deleted', deletePayload);
         if (chat) {
           const unreadCountsObj = chat.unreadCounts instanceof Map
             ? Object.fromEntries(chat.unreadCounts.entries())
             : (chat.unreadCounts || {});
           chat.participants.forEach(pId => {
+            io.to(`user:${pId}`).emit('chat:message:deleted', deletePayload);
             io.to(`user:${pId}`).emit('chat:updated', {
               chatId: chat._id,
               lastMessage: chat.lastMessage,
